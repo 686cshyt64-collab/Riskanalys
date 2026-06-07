@@ -58,7 +58,15 @@ export interface RiskAnalysData {
   signatureMime: string | null;
 }
 
+export interface SavedAnalysis {
+  id: string;
+  name: string;
+  savedAt: string;
+  data: RiskAnalysData;
+}
+
 const STORAGE_KEY = "riskanalys_data_v1";
+const SAVES_KEY = "riskanalys_saves_v1";
 
 const defaultData: RiskAnalysData = {
   company: {
@@ -104,6 +112,10 @@ interface RiskAnalysContextType {
   deletePPE: (id: string) => void;
   resetToDefaults: () => void;
   newAnalysis: () => void;
+  saves: SavedAnalysis[];
+  saveAnalysis: (name: string) => void;
+  loadAnalysis: (id: string) => void;
+  deleteSave: (id: string) => void;
   isLoaded: boolean;
 }
 
@@ -119,15 +131,17 @@ export function RiskAnalysProvider({
   children: React.ReactNode;
 }) {
   const [data, setData] = useState<RiskAnalysData>(defaultData);
+  const [saves, setSaves] = useState<SavedAnalysis[]>([]);
   const [isLoaded, setIsLoaded] = useState(false);
 
   useEffect(() => {
-    AsyncStorage.getItem(STORAGE_KEY)
-      .then((stored) => {
-        if (stored) {
-          const parsed = JSON.parse(stored) as RiskAnalysData;
-          setData(parsed);
-        }
+    Promise.all([
+      AsyncStorage.getItem(STORAGE_KEY),
+      AsyncStorage.getItem(SAVES_KEY),
+    ])
+      .then(([stored, storedSaves]) => {
+        if (stored) setData(JSON.parse(stored) as RiskAnalysData);
+        if (storedSaves) setSaves(JSON.parse(storedSaves) as SavedAnalysis[]);
       })
       .catch(() => {})
       .finally(() => setIsLoaded(true));
@@ -135,6 +149,10 @@ export function RiskAnalysProvider({
 
   const persist = useCallback((next: RiskAnalysData) => {
     AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(next)).catch(() => {});
+  }, []);
+
+  const persistSaves = useCallback((next: SavedAnalysis[]) => {
+    AsyncStorage.setItem(SAVES_KEY, JSON.stringify(next)).catch(() => {});
   }, []);
 
   const update = useCallback(
@@ -255,6 +273,51 @@ export function RiskAnalysProvider({
     }));
   }, [update]);
 
+  const saveAnalysis = useCallback(
+    (name: string) => {
+      setData((current) => {
+        setSaves((prev) => {
+          const entry: SavedAnalysis = {
+            id: genId(),
+            name,
+            savedAt: new Date().toISOString(),
+            data: current,
+          };
+          const next = [entry, ...prev];
+          persistSaves(next);
+          return next;
+        });
+        return current;
+      });
+    },
+    [persistSaves],
+  );
+
+  const loadAnalysis = useCallback(
+    (id: string) => {
+      setSaves((prev) => {
+        const found = prev.find((s) => s.id === id);
+        if (found) {
+          setData(found.data);
+          persist(found.data);
+        }
+        return prev;
+      });
+    },
+    [persist],
+  );
+
+  const deleteSave = useCallback(
+    (id: string) => {
+      setSaves((prev) => {
+        const next = prev.filter((s) => s.id !== id);
+        persistSaves(next);
+        return next;
+      });
+    },
+    [persistSaves],
+  );
+
   return (
     <RiskAnalysContext.Provider
       value={{
@@ -274,6 +337,10 @@ export function RiskAnalysProvider({
         deletePPE,
         resetToDefaults,
         newAnalysis,
+        saves,
+        saveAnalysis,
+        loadAnalysis,
+        deleteSave,
         isLoaded,
       }}
     >
