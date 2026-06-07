@@ -69,7 +69,7 @@ function SectionCard({ icon, title, value, complete }: SectionCardProps) {
 export default function HemScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const { data } = useRiskAnalys();
+  const { data, newAnalysis } = useRiskAnalys();
   const [generating, setGenerating] = useState(false);
 
   const isWebPlatform = Platform.OS === "web";
@@ -203,6 +203,37 @@ export default function HemScreen() {
 
       <Pressable
         style={({ pressed }) => [
+          styles.newButton,
+          {
+            backgroundColor: colors.card,
+            borderColor: colors.border,
+            opacity: pressed ? 0.8 : 1,
+          },
+        ]}
+        onPress={() => {
+          Alert.alert(
+            "Ny riskanalys",
+            "Projektdata, risker och PPE återställs till standardvärden. Företagsinformation behålls.",
+            [
+              { text: "Avbryt", style: "cancel" },
+              {
+                text: "Ny analys",
+                style: "destructive",
+                onPress: () => {
+                  Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+                  newAnalysis();
+                },
+              },
+            ],
+          );
+        }}
+      >
+        <Ionicons name="add-circle-outline" size={20} color={colors.text} />
+        <Text style={[styles.newButtonText, { color: colors.text }]}>Ny riskanalys</Text>
+      </Pressable>
+
+      <Pressable
+        style={({ pressed }) => [
           styles.pdfButton,
           { backgroundColor: colors.primary, opacity: pressed ? 0.85 : 1 },
         ]}
@@ -306,6 +337,20 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: "500" as const,
   },
+  newButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    borderRadius: 14,
+    paddingVertical: 14,
+    marginTop: 20,
+    borderWidth: 1.5,
+  },
+  newButtonText: {
+    fontSize: 16,
+    fontWeight: "600" as const,
+  },
   pdfButton: {
     flexDirection: "row",
     alignItems: "center",
@@ -313,7 +358,7 @@ const styles = StyleSheet.create({
     gap: 10,
     borderRadius: 14,
     paddingVertical: 16,
-    marginTop: 20,
+    marginTop: 10,
   },
   pdfButtonText: {
     color: "#FFFFFF",

@@ -103,6 +103,7 @@ interface RiskAnalysContextType {
   updatePPE: (id: string, label: string) => void;
   deletePPE: (id: string) => void;
   resetToDefaults: () => void;
+  newAnalysis: () => void;
   isLoaded: boolean;
 }
 
@@ -247,6 +248,13 @@ export function RiskAnalysProvider({
     update(() => defaultData);
   }, [update]);
 
+  const newAnalysis = useCallback(() => {
+    update((d) => ({
+      ...defaultData,
+      company: d.company,
+    }));
+  }, [update]);
+
   return (
     <RiskAnalysContext.Provider
       value={{
@@ -265,6 +273,7 @@ export function RiskAnalysProvider({
         updatePPE,
         deletePPE,
         resetToDefaults,
+        newAnalysis,
         isLoaded,
       }}
     >
