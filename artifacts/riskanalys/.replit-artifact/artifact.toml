@@ -1,0 +1,27 @@
+kind = "mobile"
+previewPath = "/"
+title = "Riskanalys"
+version = "1.0.0"
+id = "artifacts/riskanalys"
+router = "expo-domain"
+
+[[integratedSkills]]
+name = "expo"
+version = "1.0.0"
+
+[[services]]
+ensurePreviewReachable = "/status"
+name = "expo"
+paths = [ "/" ]
+localPort = 25703
+
+[services.development]
+run = "pnpm --filter @workspace/riskanalys run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/riskanalys", "run", "build" ]
+run = [ "pnpm", "--filter", "@workspace/riskanalys", "run", "serve" ]
+
+[services.env]
+PORT = "25703"
+BASE_PATH = "/"

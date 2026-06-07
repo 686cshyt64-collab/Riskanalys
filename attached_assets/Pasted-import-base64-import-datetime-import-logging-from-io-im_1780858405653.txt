@@ -1,0 +1,945 @@
+import base64
+import datetime
+import logging
+from io import BytesIO
+
+import viktor as vkt
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.lib.units import mm
+from reportlab.platypus import (
+    SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, HRFlowable
+)
+from reportlab.lib.enums import TA_LEFT, TA_CENTER
+
+logger = logging.getLogger("viktor")
+
+# ── Default risk rows ──────────────────────────────────────────────────────────
+DEFAULT_RISKS = [
+    {
+        "arbetsmoment": "Arbete från ställning",
+        "risk": "Fall från höjd",
+        "konsekvens": "Personskada",
+        "skyddsatgard": "Godkänd och korrekt monterad ställning används. Ställningen kontrolleras före användning. Hjul låses vid arbete.",
+    },
+    {
+        "arbetsmoment": "Förflyttning av material på höjd",
+        "risk": "Fallande föremål",
+        "konsekvens": "Personskada på personal eller tredje man",
+        "skyddsatgard": "Arbetsområdet spärras av vid behov. Material säkras under arbetet.",
+    },
+    {
+        "arbetsmoment": "Montering av ventilationskanaler",
+        "risk": "Kläm- och skärskador",
+        "konsekvens": "Skador på händer och fingrar",
+        "skyddsatgard": "Skyddshandskar används vid hantering av kanaler och detaljer.",
+    },
+    {
+        "arbetsmoment": "Kapning med batteridriven plåtsax",
+        "risk": "Skärskador och vassa kanter",
+        "konsekvens": "Handskador",
+        "skyddsatgard": "Skyddshandskar används. Verktyg används enligt tillverkarens anvisningar.",
+    },
+    {
+        "arbetsmoment": "Borrning i tak",
+        "risk": "Damm och partiklar i ögon",
+        "konsekvens": "Ögonskador",
+        "skyddsatgard": "Skyddsglasögon används vid all borrning och infästning.",
+    },
+    {
+        "arbetsmoment": "Manuell hantering av ventilationsmaterial",
+        "risk": "Belastningsskador",
+        "konsekvens": "Muskel- och ryggbesvär",
+        "skyddsatgard": "Lyft utförs med rätt teknik. Tunga komponenter hanteras av två personer vid behov.",
+    },
+    {
+        "arbetsmoment": "Elverktyg",
+        "risk": "Personskada från felaktig användning",
+        "konsekvens": "Skär- eller klämskador",
+        "skyddsatgard": "Endast utbildad personal använder verktygen. Verktyg kontrolleras före användning.",
+    },
+    {
+        "arbetsmoment": "Arbete i verksamhetslokal",
+        "risk": "Kollision med andra yrkesgrupper eller kunder",
+        "konsekvens": "Personskada",
+        "skyddsatgard": "Arbetsområdet hålls ordnat och kommunikation sker med övriga entreprenörer och beställaren.",
+    },
+]
+
+DEFAULT_PPE = [
+    {"ppe_label": "Arbetskläder"},
+    {"ppe_label": "Skyddshandskar"},
+    {"ppe_label": "Skyddsglasögon vid borrning"},
+    {"ppe_label": "Skyddsskor med tåhätta"},
+    {"ppe_label": "Hörselskydd vid behov"},
+]
+
+DEFAULT_ARBETSBESKRIVNING = (
+    "Montering av ventilationskanaler och tillhörande komponenter i takhöjd circa 3,5 meter över golv. "
+    "Arbete utförs från mobil arbetsställning. Kapning av ventilationsrör sker med batteridriven plåtsax. "
+    "Infästningar monteras i tak genom borrning."
+)
+
+DEFAULT_ANSVAR = (
+    "Samtliga medarbetare från TOHUS AB ansvarar för att följa denna riskanalys, använda föreskriven "
+    "skyddsutrustning samt omedelbart rapportera eventuella risker eller tillbud till arbetsledaren."
+)
+
+
+# ── Parametrization ────────────────────────────────────────────────────────────
+class Parametrization(vkt.Parametrization):
+
+    # ── Tab: Företag ──────────────────────────────────────────────────────────
+    foretag = vkt.Tab("Företag")
+    foretag.logo = vkt.FileField(
+        "Logotyp (bild)",
+        file_types=[".png", ".jpg", ".jpeg", ".svg"],
+        description="Ladda upp företagets logotyp. Visas längst upp till vänster i dokumentet.",
+    )
+    foretag.company_name = vkt.TextField("Företagsnamn", default="TOHUS AB")
+    foretag.company_tagline = vkt.TextField("Undertitel / tagline", default="VVS bolag")
+    foretag.website = vkt.TextField("Webbplats", default="www.tohus.se")
+    foretag.phone = vkt.TextField("Telefon", default="073-253 15 10")
+    foretag.email = vkt.TextField("E-post", default="robert@tohus.se")
+
+    # ── Tab: Projektinfo ──────────────────────────────────────────────────────
+    projekt = vkt.Tab("Projektinfo")
+    projekt.projekt = vkt.TextField("Projekt", default="KebabDudes")
+    projekt.entreprenor = vkt.TextField("Entreprenör", default="TOHUS AB")
+    projekt.arbetsmoment_info = vkt.TextField(
+        "Arbetsmoment", default="Installation av ventilationssystem"
+    )
+    projekt.datum = vkt.DateField("Datum")
+    projekt.ansvarig = vkt.TextField("Ansvarig arbetsledare")
+
+    # ── Tab: Arbetsbeskrivning ────────────────────────────────────────────────
+    beskrivning = vkt.Tab("Arbetsbeskrivning")
+    beskrivning.text = vkt.TextAreaField(
+        "Arbetsbeskrivning", default=DEFAULT_ARBETSBESKRIVNING
+    )
+
+    # ── Tab: Riskbedömning ────────────────────────────────────────────────────
+    riskbedomning = vkt.Tab("Riskbedömning")
+    riskbedomning.risks = vkt.DynamicArray(
+        "Riskbedömning och skyddsåtgärder",
+        default=DEFAULT_RISKS,
+    )
+    riskbedomning.risks.arbetsmoment = vkt.TextField("Arbetsmoment")
+    riskbedomning.risks.risk = vkt.TextField("Risk")
+    riskbedomning.risks.konsekvens = vkt.TextField("Konsekvens")
+    riskbedomning.risks.skyddsatgard = vkt.TextAreaField("Skyddsåtgärd")
+
+    # ── Tab: PPE & Ansvar ─────────────────────────────────────────────────────
+    ppe_ansvar = vkt.Tab("PPE & Ansvar")
+    ppe_ansvar.ppe_items = vkt.DynamicArray(
+        "Personlig skyddsutrustning (PPE)",
+        default=DEFAULT_PPE,
+    )
+    ppe_ansvar.ppe_items.ppe_label = vkt.TextField("Skyddsutrustning")
+    ppe_ansvar.ansvar_text = vkt.TextAreaField("Ansvar", default=DEFAULT_ANSVAR)
+
+    # ── Tab: Godkännande ──────────────────────────────────────────────────────
+    godkannande = vkt.Tab("Godkännande")
+    godkannande.sign_ansvarig = vkt.TextField("Ansvarig arbetsledare")
+    godkannande.sign_datum = vkt.TextField("Datum")
+    godkannande.sign_signatur = vkt.FileField(
+        "Signatur (bild)",
+        file_types=[".png", ".jpg", ".jpeg"],
+        description="Ladda upp en bild av signaturen. Visas i godkännanderutan i dokumentet.",
+    )
+    godkannande.download_btn = vkt.DownloadButton("⬇ Ladda ner PDF", method="download_pdf")
+
+
+# ── ReportLab PDF builder ──────────────────────────────────────────────────────
+
+ORANGE = colors.HexColor("#E8601C")
+DARK = colors.HexColor("#2c3e50")
+LIGHT_GREY = colors.HexColor("#f9f9f9")
+WHITE = colors.white
+
+
+def build_pdf(params) -> BytesIO:
+    """Build a styled PDF using ReportLab that mirrors the Riskanalys layout."""
+    buf = BytesIO()
+    doc = SimpleDocTemplate(
+        buf,
+        pagesize=A4,
+        leftMargin=15 * mm,
+        rightMargin=15 * mm,
+        topMargin=12 * mm,
+        bottomMargin=20 * mm,
+    )
+    W = A4[0] - 30 * mm  # usable width
+
+    styles = getSampleStyleSheet()
+    normal = ParagraphStyle("normal", fontName="Helvetica", fontSize=9, leading=13)
+    bold = ParagraphStyle("bold", fontName="Helvetica-Bold", fontSize=9, leading=13)
+    section_title_style = ParagraphStyle(
+        "section_title", fontName="Helvetica-Bold", fontSize=11,
+        textColor=DARK, spaceAfter=4
+    )
+    small = ParagraphStyle("small", fontName="Helvetica", fontSize=8, leading=11)
+    small_bold = ParagraphStyle("small_bold", fontName="Helvetica-Bold", fontSize=8, leading=11)
+
+    story = []
+
+    # ── Extract params ────────────────────────────────────────────────────────
+    company_name = params.foretag.company_name or "TOHUS AB"
+    company_tagline = params.foretag.company_tagline or "VVS bolag"
+    website = params.foretag.website or ""
+    phone = params.foretag.phone or ""
+    email = params.foretag.email or ""
+
+    projekt = params.projekt.projekt or ""
+    entreprenor = params.projekt.entreprenor or ""
+    arbetsmoment_info = params.projekt.arbetsmoment_info or ""
+    datum_val = params.projekt.datum
+    datum_str = datum_val.strftime("%Y-%m-%d") if isinstance(datum_val, datetime.date) else (datum_val or "")
+    ansvarig = params.projekt.ansvarig or ""
+
+    arbetsbeskrivning = params.beskrivning.text or ""
+    risks = params.riskbedomning.risks or []
+    ppe_items = params.ppe_ansvar.ppe_items or []
+    ansvar_text = params.ppe_ansvar.ansvar_text or ""
+
+    sign_ansvarig = params.godkannande.sign_ansvarig or ""
+    sign_datum = params.godkannande.sign_datum or ""
+
+    # Load signature image if uploaded
+    sign_img_flowable = None
+    if params.godkannande.sign_signatur:
+        try:
+            from reportlab.platypus import Image as RLImage
+            sig_bytes = params.godkannande.sign_signatur.file.getvalue_binary()
+            sig_buf = BytesIO(sig_bytes)
+            sign_img_flowable = RLImage(sig_buf, width=40 * mm, height=12 * mm, kind="proportional")
+            logger.info(f"✍️ Signature image embedded in PDF, size={len(sig_bytes)} bytes")
+        except Exception as e:
+            logger.warning(f"⚠️ Could not embed signature image: {e}")
+
+    logger.info(f"📄 Building ReportLab PDF: projekt={projekt}, risks={len(risks)}, ppe={len(ppe_items)}")
+
+    # ── HEADER ────────────────────────────────────────────────────────────────
+    title_style = ParagraphStyle(
+        "title", fontName="Helvetica-Bold", fontSize=28,
+        textColor=ORANGE, leading=32
+    )
+    subtitle_style = ParagraphStyle(
+        "subtitle", fontName="Helvetica-Bold", fontSize=16,
+        textColor=DARK, leading=20
+    )
+    company_name_style = ParagraphStyle(
+        "company_name", fontName="Helvetica-Bold", fontSize=14,
+        textColor=DARK, alignment=TA_CENTER
+    )
+    tagline_style = ParagraphStyle(
+        "tagline", fontName="Helvetica", fontSize=9,
+        textColor=ORANGE, alignment=TA_CENTER
+    )
+
+    # Logo or company name block
+    logo_cell_content = []
+    if params.foretag.logo:
+        try:
+            from reportlab.platypus import Image as RLImage
+            file_bytes = params.foretag.logo.file.getvalue_binary()
+            logo_buf = BytesIO(file_bytes)
+            logo_img = RLImage(logo_buf, width=35 * mm, height=25 * mm, kind="proportional")
+            logo_cell_content.append(logo_img)
+            logger.info("🖼️ Logo embedded in PDF")
+        except Exception as e:
+            logger.warning(f"⚠️ Could not embed logo in PDF: {e}")
+            logo_cell_content.append(Paragraph(company_name, company_name_style))
+    else:
+        logo_cell_content.append(Paragraph(company_name, company_name_style))
+
+    logo_cell_content.append(Paragraph(company_name, company_name_style))
+    logo_cell_content.append(Paragraph(f"— {company_tagline} —", tagline_style))
+
+    header_table = Table(
+        [[logo_cell_content, [Paragraph("RISKANALYS", title_style),
+                               Paragraph("VENTILATIONSINSTALLATION", subtitle_style)]]],
+        colWidths=[45 * mm, W - 45 * mm],
+    )
+    header_table.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 0),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+    ]))
+    story.append(header_table)
+    story.append(HRFlowable(width="100%", thickness=2, color=ORANGE, spaceAfter=6))
+
+    # ── PROJECT INFO ──────────────────────────────────────────────────────────
+    info_label_style = ParagraphStyle("info_label", fontName="Helvetica-Bold", fontSize=9, textColor=ORANGE)
+    info_val_style = ParagraphStyle("info_val", fontName="Helvetica", fontSize=9)
+
+    def info_row(label, value):
+        return [Paragraph(label, info_label_style), Paragraph(value, info_val_style)]
+
+    proj_data = [
+        [info_row("Projekt:", projekt), info_row("Datum:", datum_str)],
+        [info_row("Entreprenör:", entreprenor), info_row("Ansvarig arbetsledare:", ansvarig)],
+        [info_row("Arbetsmoment:", arbetsmoment_info), ["", ""]],
+    ]
+    # Flatten each cell: each cell is a list of 2 Paragraphs → put in a mini-table
+    def make_info_cell(label, value):
+        t = Table([[Paragraph(label, info_label_style), Paragraph(value, info_val_style)]],
+                  colWidths=[32 * mm, None])
+        t.setStyle(TableStyle([("LEFTPADDING", (0, 0), (-1, -1), 0),
+                                ("RIGHTPADDING", (0, 0), (-1, -1), 2),
+                                ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+                                ("TOPPADDING", (0, 0), (-1, -1), 0)]))
+        return t
+
+    proj_table = Table(
+        [
+            [make_info_cell("Projekt:", projekt), make_info_cell("Datum:", datum_str)],
+            [make_info_cell("Entreprenör:", entreprenor), make_info_cell("Ansvarig arbetsledare:", ansvarig)],
+            [make_info_cell("Arbetsmoment:", arbetsmoment_info), Spacer(1, 1)],
+        ],
+        colWidths=[W / 2, W / 2],
+        rowHeights=[8 * mm, 8 * mm, 8 * mm],
+    )
+    proj_table.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 2),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 2),
+        ("TOPPADDING", (0, 0), (-1, -1), 1),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
+    ]))
+    story.append(proj_table)
+    story.append(HRFlowable(width="100%", thickness=2, color=ORANGE, spaceAfter=6))
+
+    # ── SECTION HELPER ────────────────────────────────────────────────────────
+    def section_header(title: str):
+        """Orange circle + bold title row."""
+        circle_style = ParagraphStyle(
+            "circle", fontName="Helvetica-Bold", fontSize=10,
+            textColor=WHITE, alignment=TA_CENTER
+        )
+        t = Table(
+            [[Paragraph("●", circle_style), Paragraph(title, section_title_style)]],
+            colWidths=[8 * mm, W - 8 * mm],
+        )
+        t.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (0, 0), ORANGE),
+            ("ROUNDEDCORNERS", [4, 4, 4, 4]),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("LEFTPADDING", (0, 0), (0, 0), 2),
+            ("RIGHTPADDING", (0, 0), (0, 0), 2),
+            ("LEFTPADDING", (1, 0), (1, 0), 6),
+            ("TOPPADDING", (0, 0), (-1, -1), 3),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+        ]))
+        return t
+
+    # ── ARBETSBESKRIVNING ─────────────────────────────────────────────────────
+    story.append(section_header("ARBETSBESKRIVNING"))
+    story.append(Spacer(1, 3))
+    story.append(Paragraph(arbetsbeskrivning, normal))
+    story.append(Spacer(1, 6))
+
+    # ── RISKBEDÖMNING ─────────────────────────────────────────────────────────
+    story.append(section_header("RISKBEDÖMNING OCH SKYDDSÅTGÄRDER"))
+    story.append(Spacer(1, 3))
+
+    risk_header = [
+        Paragraph("Arbetsmoment", small_bold),
+        Paragraph("Risk", small_bold),
+        Paragraph("Konsekvens", small_bold),
+        Paragraph("Skyddsåtgärd", small_bold),
+    ]
+    risk_rows_data = [risk_header]
+    for row in risks:
+        risk_rows_data.append([
+            Paragraph(row.get("arbetsmoment", ""), small_bold),
+            Paragraph(row.get("risk", ""), small),
+            Paragraph(row.get("konsekvens", ""), small),
+            Paragraph(row.get("skyddsatgard", ""), small),
+        ])
+
+    col_w = [W * 0.20, W * 0.18, W * 0.18, W * 0.44]
+    risk_table = Table(risk_rows_data, colWidths=col_w, repeatRows=1)
+    risk_style = [
+        # Header row
+        ("BACKGROUND", (0, 0), (-1, 0), ORANGE),
+        ("TEXTCOLOR", (0, 0), (-1, 0), WHITE),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("FONTSIZE", (0, 0), (-1, 0), 8),
+        # Grid
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#dddddd")),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 5),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+    ]
+    # Alternating row colours
+    for i in range(1, len(risk_rows_data)):
+        if i % 2 == 0:
+            risk_style.append(("BACKGROUND", (0, i), (-1, i), LIGHT_GREY))
+    risk_table.setStyle(TableStyle(risk_style))
+    story.append(risk_table)
+    story.append(Spacer(1, 6))
+
+    # ── PPE ───────────────────────────────────────────────────────────────────
+    story.append(section_header("PERSONLIG SKYDDSUTRUSTNING (PPE)"))
+    story.append(Spacer(1, 3))
+
+    icon_map = {
+        "arbetskläder": "👕", "skyddshandskar": "🧤",
+        "skyddsglasögon": "🥽", "skyddsskor": "👢", "hörselskydd": "🎧",
+    }
+    ppe_cells = []
+    for item in ppe_items:
+        label = item.get("ppe_label", "")
+        icon = "🦺"
+        for key, val in icon_map.items():
+            if key in label.lower():
+                icon = val
+                break
+        cell_content = [
+            Paragraph(f'<font size="20">{icon}</font>', ParagraphStyle(
+                "ppe_icon", alignment=TA_CENTER, leading=24)),
+            Paragraph(label, ParagraphStyle(
+                "ppe_label", fontName="Helvetica", fontSize=8,
+                alignment=TA_CENTER, leading=10)),
+        ]
+        ppe_cells.append(cell_content)
+
+    # Arrange PPE in a single row (up to 6 per row)
+    if ppe_cells:
+        n = len(ppe_cells)
+        ppe_col_w = W / n
+        ppe_table = Table([ppe_cells], colWidths=[ppe_col_w] * n)
+        ppe_table.setStyle(TableStyle([
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 4),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+            ("TOPPADDING", (0, 0), (-1, -1), 4),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ]))
+        story.append(ppe_table)
+    story.append(Spacer(1, 6))
+
+    # ── ANSVAR ────────────────────────────────────────────────────────────────
+    story.append(section_header("ANSVAR"))
+    story.append(Spacer(1, 3))
+    story.append(Paragraph(ansvar_text, normal))
+    story.append(Spacer(1, 6))
+
+    # ── GODKÄNNANDE ───────────────────────────────────────────────────────────
+    story.append(section_header("GODKÄNNANDE"))
+    story.append(Spacer(1, 3))
+
+    approval_label = ParagraphStyle("appr_label", fontName="Helvetica-Bold", fontSize=8, textColor=colors.HexColor("#555555"))
+    approval_val = ParagraphStyle("appr_val", fontName="Helvetica", fontSize=9)
+
+    # Build signature cell: image if uploaded, otherwise empty space
+    sig_cell_content = [Paragraph("Signatur:", approval_label)]
+    if sign_img_flowable:
+        sig_cell_content.append(sign_img_flowable)
+    else:
+        sig_cell_content.append(Spacer(1, 12 * mm))
+
+    approval_table = Table(
+        [[
+            [Paragraph("Ansvarig arbetsledare:", approval_label), Paragraph(sign_ansvarig, approval_val)],
+            [Paragraph("Datum:", approval_label), Paragraph(sign_datum, approval_val)],
+            sig_cell_content,
+        ]],
+        colWidths=[W / 3, W / 3, W / 3],
+        rowHeights=[18 * mm],
+    )
+    approval_table.setStyle(TableStyle([
+        ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#aaaaaa")),
+        ("INNERGRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#aaaaaa")),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 8),
+        ("TOPPADDING", (0, 0), (-1, -1), 6),
+    ]))
+    story.append(approval_table)
+
+    # ── FOOTER (via canvas callback) ──────────────────────────────────────────
+    def add_footer(canvas, doc):
+        canvas.saveState()
+        canvas.setFillColor(DARK)
+        canvas.rect(0, 0, A4[0], 18 * mm, fill=1, stroke=0)
+        canvas.setFillColor(WHITE)
+        canvas.setFont("Helvetica", 9)
+        canvas.drawString(15 * mm, 7 * mm, f"🌐  {website}")
+        canvas.drawCentredString(A4[0] / 2, 7 * mm, f"📞  {phone}")
+        canvas.drawRightString(A4[0] - 15 * mm, 7 * mm, f"✉  {email}")
+        canvas.restoreState()
+
+    doc.build(story, onFirstPage=add_footer, onLaterPages=add_footer)
+    buf.seek(0)
+    return buf
+
+
+# ── HTML builder ───────────────────────────────────────────────────────────────
+
+def _logo_html(params) -> str:
+    """Return an <img> tag with the uploaded logo as base64, or a text fallback."""
+    if params.foretag.logo:
+        try:
+            file_bytes = params.foretag.logo.file.getvalue_binary()
+            b64 = base64.b64encode(file_bytes).decode("utf-8")
+            # Detect mime type from first bytes
+            mime = "image/png"
+            if file_bytes[:3] == b"\xff\xd8\xff":
+                mime = "image/jpeg"
+            elif file_bytes[:4] == b"<svg" or b"<svg" in file_bytes[:100]:
+                mime = "image/svg+xml"
+            logger.info(f"🖼️ Logo loaded, mime={mime}, size={len(file_bytes)} bytes")
+            return f'<img src="data:{mime};base64,{b64}" alt="Logo" style="max-height:80px;max-width:140px;">'
+        except Exception as e:
+            logger.warning(f"⚠️ Could not load logo: {e}")
+    # Fallback: styled text logo
+    return ""
+
+
+def _risk_rows_html(risks) -> str:
+    """Build HTML table rows for the risk assessment table."""
+    rows = ""
+    for i, row in enumerate(risks):
+        bg = "#ffffff" if i % 2 == 0 else "#f9f9f9"
+        rows += f"""
+        <tr style="background:{bg};">
+            <td style="padding:8px 10px;border:1px solid #ddd;font-weight:bold;vertical-align:top;">{row.get('arbetsmoment','')}</td>
+            <td style="padding:8px 10px;border:1px solid #ddd;vertical-align:top;">{row.get('risk','')}</td>
+            <td style="padding:8px 10px;border:1px solid #ddd;vertical-align:top;">{row.get('konsekvens','')}</td>
+            <td style="padding:8px 10px;border:1px solid #ddd;vertical-align:top;">{row.get('skyddsatgard','')}</td>
+        </tr>"""
+    return rows
+
+
+def _ppe_items_html(ppe_items) -> str:
+    """Build PPE icon-badge items."""
+    items_html = ""
+    # Simple unicode icons mapped to common PPE types
+    icon_map = {
+        "arbetskläder": "👕",
+        "skyddshandskar": "🧤",
+        "skyddsglasögon": "🥽",
+        "skyddsskor": "👢",
+        "hörselskydd": "🎧",
+    }
+    for item in ppe_items:
+        label = item.get("ppe_label", "")
+        # Pick icon by keyword match
+        icon = "🦺"
+        for key, val in icon_map.items():
+            if key in label.lower():
+                icon = val
+                break
+        items_html += f"""
+        <div style="display:inline-block;text-align:center;margin:0 18px 10px 0;width:90px;vertical-align:top;">
+            <div style="width:64px;height:64px;border-radius:50%;border:2px solid #E8601C;
+                        display:flex;align-items:center;justify-content:center;
+                        font-size:28px;margin:0 auto 6px auto;background:#fff;">{icon}</div>
+            <div style="font-size:11px;color:#333;line-height:1.3;">{label}</div>
+        </div>"""
+    return items_html
+
+
+def build_html(params) -> str:
+    """Assemble the full HTML document that will be converted to PDF."""
+    p = params
+
+    # ── Company data ──────────────────────────────────────────────────────────
+    company_name = p.foretag.company_name or "TOHUS AB"
+    company_tagline = p.foretag.company_tagline or "VVS bolag"
+    website = p.foretag.website or ""
+    phone = p.foretag.phone or ""
+    email = p.foretag.email or ""
+    logo_html = _logo_html(p)
+
+    # ── Project info ──────────────────────────────────────────────────────────
+    projekt = p.projekt.projekt or ""
+    entreprenor = p.projekt.entreprenor or ""
+    arbetsmoment_info = p.projekt.arbetsmoment_info or ""
+    datum_val = p.projekt.datum
+    datum_str = datum_val.strftime("%Y-%m-%d") if isinstance(datum_val, datetime.date) else (datum_val or "")
+    ansvarig = p.projekt.ansvarig or ""
+
+    # ── Sections ──────────────────────────────────────────────────────────────
+    arbetsbeskrivning = p.beskrivning.text or ""
+    risks = p.riskbedomning.risks or []
+    ppe_items = p.ppe_ansvar.ppe_items or []
+    ansvar_text = p.ppe_ansvar.ansvar_text or ""
+
+    # ── Approval ──────────────────────────────────────────────────────────────
+    sign_ansvarig = p.godkannande.sign_ansvarig or ""
+    sign_datum = p.godkannande.sign_datum or ""
+
+    # Build signature HTML: image if uploaded, otherwise an empty underline
+    sign_signatur_html = '<span class="field-value" style="min-height:36px;display:block;"></span>'
+    if p.godkannande.sign_signatur:
+        try:
+            sig_bytes = p.godkannande.sign_signatur.file.getvalue_binary()
+            sig_b64 = base64.b64encode(sig_bytes).decode("utf-8")
+            sig_mime = "image/png"
+            if sig_bytes[:3] == b"\xff\xd8\xff":
+                sig_mime = "image/jpeg"
+            sign_signatur_html = (
+                f'<img src="data:{sig_mime};base64,{sig_b64}" '
+                f'alt="Signatur" style="max-height:40px;max-width:140px;display:block;margin-top:4px;">'
+            )
+            logger.info(f"✍️ Signature image embedded in HTML preview, size={len(sig_bytes)} bytes")
+        except Exception as e:
+            logger.warning(f"⚠️ Could not load signature image for HTML: {e}")
+
+    risk_rows = _risk_rows_html(risks)
+    ppe_html = _ppe_items_html(ppe_items)
+
+    logger.info(f"📄 Building PDF: projekt={projekt}, risks={len(risks)}, ppe={len(ppe_items)}")
+
+    html = f"""<!DOCTYPE html>
+<html lang="sv">
+<head>
+<meta charset="UTF-8">
+<style>
+  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+  body {{
+    font-family: Arial, Helvetica, sans-serif;
+    font-size: 12px;
+    color: #333;
+    background: #fff;
+    padding: 0;
+  }}
+  .page {{
+    width: 794px;
+    min-height: 1123px;
+    margin: 0 auto;
+    background: #fff;
+    display: flex;
+    flex-direction: column;
+  }}
+
+  /* ── Header ── */
+  .header {{
+    display: flex;
+    align-items: center;
+    padding: 24px 30px 16px 30px;
+    border-bottom: 3px solid #E8601C;
+  }}
+  .header-logo {{
+    min-width: 140px;
+    text-align: center;
+  }}
+  .header-logo .company-name {{
+    font-size: 22px;
+    font-weight: 900;
+    color: #2c3e50;
+    letter-spacing: 1px;
+    margin-top: 4px;
+  }}
+  .header-logo .company-tagline {{
+    font-size: 12px;
+    color: #E8601C;
+    letter-spacing: 2px;
+    border-top: 1px solid #E8601C;
+    border-bottom: 1px solid #E8601C;
+    padding: 2px 6px;
+    margin-top: 2px;
+    display: inline-block;
+  }}
+  .header-title {{
+    padding-left: 30px;
+  }}
+  .header-title .title-main {{
+    font-size: 38px;
+    font-weight: 900;
+    color: #E8601C;
+    line-height: 1;
+    letter-spacing: 1px;
+  }}
+  .header-title .title-sub {{
+    font-size: 22px;
+    font-weight: 700;
+    color: #2c3e50;
+    letter-spacing: 1px;
+  }}
+
+  /* ── Project info block ── */
+  .project-info {{
+    display: flex;
+    flex-wrap: wrap;
+    padding: 14px 30px;
+    border-bottom: 2px solid #E8601C;
+    gap: 6px 0;
+  }}
+  .project-info .col {{
+    width: 50%;
+  }}
+  .project-info .info-row {{
+    display: flex;
+    align-items: baseline;
+    margin-bottom: 5px;
+    font-size: 12px;
+  }}
+  .project-info .info-label {{
+    font-weight: bold;
+    color: #E8601C;
+    min-width: 130px;
+  }}
+  .project-info .info-value {{
+    color: #333;
+    border-bottom: 1px solid #aaa;
+    min-width: 120px;
+    padding-bottom: 1px;
+  }}
+
+  /* ── Section headers ── */
+  .section-header {{
+    display: flex;
+    align-items: center;
+    margin: 18px 30px 8px 30px;
+    gap: 10px;
+  }}
+  .section-icon {{
+    width: 36px;
+    height: 36px;
+    background: #E8601C;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 18px;
+    color: #fff;
+    flex-shrink: 0;
+  }}
+  .section-title {{
+    font-size: 16px;
+    font-weight: 900;
+    color: #2c3e50;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+  }}
+
+  /* ── Body text ── */
+  .section-body {{
+    margin: 0 30px 10px 30px;
+    font-size: 12px;
+    line-height: 1.6;
+    color: #333;
+  }}
+
+  /* ── Risk table ── */
+  .risk-table {{
+    width: calc(100% - 60px);
+    margin: 0 30px 10px 30px;
+    border-collapse: collapse;
+    font-size: 11.5px;
+  }}
+  .risk-table thead tr {{
+    background: #E8601C;
+    color: #fff;
+  }}
+  .risk-table thead th {{
+    padding: 8px 10px;
+    text-align: left;
+    font-weight: bold;
+    border: 1px solid #c0500f;
+  }}
+  .risk-table tbody td {{
+    border: 1px solid #ddd;
+    padding: 7px 10px;
+    vertical-align: top;
+  }}
+  .risk-table tbody tr:nth-child(even) {{
+    background: #f9f9f9;
+  }}
+
+  /* ── PPE ── */
+  .ppe-container {{
+    margin: 0 30px 10px 30px;
+    display: flex;
+    flex-wrap: wrap;
+  }}
+
+  /* ── Approval table ── */
+  .approval-table {{
+    width: calc(100% - 60px);
+    margin: 8px 30px 10px 30px;
+    border-collapse: collapse;
+  }}
+  .approval-table td {{
+    border: 1px solid #aaa;
+    padding: 10px 14px;
+    font-size: 12px;
+    width: 33.3%;
+  }}
+  .approval-table .field-label {{
+    font-weight: bold;
+    color: #555;
+    font-size: 11px;
+    display: block;
+    margin-bottom: 4px;
+  }}
+  .approval-table .field-value {{
+    border-bottom: 1px solid #aaa;
+    min-height: 18px;
+    display: block;
+    padding-bottom: 2px;
+  }}
+
+  /* ── Footer ── */
+  .footer {{
+    margin-top: auto;
+    background: #2c3e50;
+    color: #fff;
+    display: flex;
+    justify-content: space-around;
+    align-items: center;
+    padding: 10px 30px;
+    font-size: 11px;
+  }}
+  .footer span {{
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }}
+</style>
+</head>
+<body>
+<div class="page">
+
+  <!-- HEADER -->
+  <div class="header">
+    <div class="header-logo">
+      {logo_html if logo_html else f'<div style="font-size:26px;font-weight:900;color:#E8601C;">{company_name}</div>'}
+      <div class="company-name">{company_name}</div>
+      <div class="company-tagline">— {company_tagline} —</div>
+    </div>
+    <div class="header-title">
+      <div class="title-main">RISKANALYS</div>
+      <div class="title-sub">VENTILATIONSINSTALLATION</div>
+    </div>
+  </div>
+
+  <!-- PROJECT INFO -->
+  <div class="project-info">
+    <div class="col">
+      <div class="info-row">
+        <span class="info-label">📋 Projekt:</span>
+        <span class="info-value">{projekt}</span>
+      </div>
+      <div class="info-row">
+        <span class="info-label">👤 Entreprenör:</span>
+        <span class="info-value">{entreprenor}</span>
+      </div>
+      <div class="info-row">
+        <span class="info-label">🔧 Arbetsmoment:</span>
+        <span class="info-value">{arbetsmoment_info}</span>
+      </div>
+    </div>
+    <div class="col">
+      <div class="info-row">
+        <span class="info-label">📅 Datum:</span>
+        <span class="info-value">{datum_str}</span>
+      </div>
+      <div class="info-row">
+        <span class="info-label">👷 Ansvarig arbetsledare:</span>
+        <span class="info-value">{ansvarig}</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- ARBETSBESKRIVNING -->
+  <div class="section-header">
+    <div class="section-icon">📝</div>
+    <div class="section-title">Arbetsbeskrivning</div>
+  </div>
+  <div class="section-body">{arbetsbeskrivning}</div>
+
+  <!-- RISKBEDÖMNING -->
+  <div class="section-header">
+    <div class="section-icon">⚠️</div>
+    <div class="section-title">Riskbedömning och skyddsåtgärder</div>
+  </div>
+  <table class="risk-table">
+    <thead>
+      <tr>
+        <th style="width:20%;">Arbetsmoment</th>
+        <th style="width:18%;">Risk</th>
+        <th style="width:18%;">Konsekvens</th>
+        <th style="width:44%;">Skyddsåtgärd</th>
+      </tr>
+    </thead>
+    <tbody>
+      {risk_rows}
+    </tbody>
+  </table>
+
+  <!-- PPE -->
+  <div class="section-header">
+    <div class="section-icon">🦺</div>
+    <div class="section-title">Personlig skyddsutrustning (PPE)</div>
+  </div>
+  <div class="ppe-container">
+    {ppe_html}
+  </div>
+
+  <!-- ANSVAR -->
+  <div class="section-header">
+    <div class="section-icon">🛡️</div>
+    <div class="section-title">Ansvar</div>
+  </div>
+  <div class="section-body">{ansvar_text}</div>
+
+  <!-- GODKÄNNANDE -->
+  <div class="section-header">
+    <div class="section-icon">✍️</div>
+    <div class="section-title">Godkännande</div>
+  </div>
+  <table class="approval-table">
+    <tr>
+      <td>
+        <span class="field-label">Ansvarig arbetsledare:</span>
+        <span class="field-value">{sign_ansvarig}</span>
+      </td>
+      <td>
+        <span class="field-label">Datum:</span>
+        <span class="field-value">{sign_datum}</span>
+      </td>
+      <td>
+        <span class="field-label">Signatur:</span>
+        {sign_signatur_html}
+      </td>
+    </tr>
+  </table>
+
+  <!-- FOOTER -->
+  <div class="footer">
+    <span>🌐 {website}</span>
+    <span>📞 {phone}</span>
+    <span>✉️ {email}</span>
+  </div>
+
+</div>
+</body>
+</html>"""
+    return html
+
+
+# ── Controller ─────────────────────────────────────────────────────────────────
+class Controller(vkt.Controller):
+    parametrization = Parametrization
+
+    @vkt.WebView("Riskanalys – Förhandsvisning", duration_guess=3)
+    def view_pdf(self, params, **kwargs):
+        """Render a styled HTML preview of the risk analysis document."""
+        html = build_html(params)
+        return vkt.WebResult(html=html)
+
+    def download_pdf(self, params, **kwargs):
+        """Generate and download the Riskanalys as a styled PDF."""
+        pdf_buf = build_pdf(params)
+        projekt = params.projekt.projekt or "riskanalys"
+        file_name = f"Riskanalys_{projekt}.pdf"
+        return vkt.DownloadResult(pdf_buf, file_name=file_name)
