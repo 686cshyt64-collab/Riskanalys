@@ -15,7 +15,7 @@
     },
     "ios": {
       "supportsTablet": false,
-      "bundleIdentifier": "com.replit.riskanalys"
+      "bundleIdentifier": "com.tohus.riskanalys"
     },
     "android": {},
     "web": {
